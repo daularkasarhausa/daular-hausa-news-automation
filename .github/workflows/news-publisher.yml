@@ -28,6 +28,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Prepare news history
+        run: |
+          mkdir -p data
+          if [ ! -f data/published.json ]; then
+            echo "[]" > data/published.json
+          fi
+
       - name: Run news publisher
         run: python main.py
 
