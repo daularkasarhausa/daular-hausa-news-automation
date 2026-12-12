@@ -1,354 +1,48 @@
-import os
-import re
-import json
-import time
-import requests
-import feedparser
-
-from datetime import datetime, timezone
-from html import unescape
-from html.parser import HTMLParser
-from googletrans import Translator
-
-
-# =====================================
-# FACEBOOK CONFIGURATION
-# =====================================
-
-PAGE_ID = os.getenv("FACEBOOK_PAGE_ID")
-PAGE_ACCESS_TOKEN = os.getenv("FACEBOOK_PAGE_TOKEN")
-
-GRAPH_API = "https://graph.facebook.com/v27.0"
-
-HISTORY_FILE = "data/published.json"
-
-translator = Translator()
-
-# =====================================
-# NEWS SOURCES
-# =====================================
-
-RSS_FEEDS = [
-    "https://dailytrust.com/feed/",
-    "https://www.premiumtimesng.com/feed",
-    "https://leadership.ng/feed/",
-    "https://www.vanguardngr.com/feed/",
-    "https://punchng.com/feed/",
-    "https://www.bbc.com/hausa/index.xml"
-]
-
-
-# =====================================
-# HTML CLEANER
-# =====================================
-
-class HTMLCleaner(HTMLParser):
-
-    def __init__(self):
-        super().__init__()
-        self.text = []
-
-    def handle_data(self, data):
-        self.text.append(data)
-
-    def get_text(self):
-        return " ".join(self.text)
-
-
-def clean_html(text):
-
-    cleaner = HTMLCleaner()
-
-    try:
-        cleaner.feed(text or "")
-        result = " ".join(cleaner.text)
-    except Exception:
-        result = text or ""
-
-    return unescape(
-        re.sub(r"\s+", " ", result)
-    ).strip()
-
-
-# =====================================
-# NEWS HISTORY
-# =====================================
-
-def load_history():
-
-    if not os.path.exists(HISTORY_FILE):
-        return []
-
-    try:
-        with open(
-            HISTORY_FILE,
-            "r",
-            encoding="utf-8"
-        ) as file:
-
-            data = json.load(file)
-
-            if isinstance(data, list):
-                return data
-
-    except Exception as error:
-        print(f"History error: {error}")
-
-    return []
-
-
-def save_history(history):
-
-    os.makedirs(
-        os.path.dirname(HISTORY_FILE),
-        exist_ok=True
-    )
-
-    with open(
-        HISTORY_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
-
-        json.dump(
-            history[-1000:],
-            file,
-            ensure_ascii=False,
-            indent=2
-        )
-
-
-# =====================================
-# HAUSA TRANSLATION
-# =====================================
-
-def translate_to_hausa(text):
-
-    if not text:
-        return ""
-
-    try:
-
-        result = translator.translate(
-            text[:4000],
-            dest="ha"
-        )
-
-        return result.text.strip()
-
-    except Exception as error:
-
-        print(f"Translation error: {error}")
-
-        raise RuntimeError(
-            "An kasa fassara labarin zuwa Hausa."
-        )
-
-
-# =====================================
-# GET NEWS
-# =====================================
-
-def get_latest_news():
-
-    history = load_history()
-
-    print("Ana binciken sabbin labarai...")
-
-    for feed_url in RSS_FEEDS:
-
-        try:
-
-            response = requests.get(
-                feed_url,
-                timeout=20,
-                headers={
-                    "User-Agent": "DaularHausaNewsBot/1.0"
-                }
-            )
-
-            response.raise_for_status()
-
-            feed = feedparser.parse(
-                response.content
-            )
-
-            if not feed.entries:
-                continue
-
-            for entry in feed.entries[:5]:
-
-                link = entry.get("link", "").strip()
-
-                if not link or link in history:
-                    continue
-
-                title = clean_html(
-                    entry.get("title", "")
-                )
-
-                summary = clean_html(
-                    entry.get("summary", "")
-                )
-
-                if not title or not summary:
-                    continue
-
-                source = feed.feed.get(
-                    "title",
-                    "Jaridar Labarai"
-                )
-
-                # BBC Hausa already uses Hausa
-
-                if "bbc.com/hausa" in link:
-
-                    title_ha = title
-                    summary_ha = summary[:1000]
-
-                else:
-
-                    title_ha = translate_to_hausa(
-                        title
-                    )
-
-                    summary_ha = translate_to_hausa(
-                        summary[:700]
-                    )
-
-                if not title_ha or not summary_ha:
-                    continue
-
-                news = {
-                    "title": title_ha,
-                    "summary": summary_ha,
-                    "link": link,
-                    "source": source,
-                    "published_at": datetime.now(
-                        timezone.utc
-                    ).isoformat()
-                }
-
-                return news
-
-        except Exception as error:
-
-            print(
-                f"RSS error ({feed_url}): {error}"
-            )
-
-            continue
-
-    return None
-
-
-# =====================================
-# FACEBOOK PUBLISHER
-# =====================================
-
-def post_to_facebook(news):
-
-    if not PAGE_ID or not PAGE_ACCESS_TOKEN:
-
-        raise RuntimeError(
-            "Facebook credentials ba su nan ba."
-        )
-
-    message = (
-        f"📰 {news['title']}\n\n"
-        f"{news['summary']}\n\n"
-        f"Karanta cikakken bayani:\n"
-        f"{news['link']}\n\n"
-        f"Madogara: {news['source']}\n\n"
-        f"#DaularHausa #Labarai #HausaNews"
-    )
-
-    url = f"{GRAPH_API}/{PAGE_ID}/feed"
-
-    response = requests.post(
-        url,
-        data={
-            "message": message,
-            "access_token": PAGE_ACCESS_TOKEN
-        },
-        timeout=30
-    )
-
-    try:
-        result = response.json()
-    except ValueError:
-        raise RuntimeError(
-            "Facebook bai dawo da sakamakon da za a karanta ba."
-        )
-
-    if response.status_code != 200 or "id" not in result:
-
-        raise RuntimeError(
-            f"Facebook publishing error: {result}"
-        )
-
-    return result
-
-
-# =====================================
-# MAIN PROGRAM
-# =====================================
-
-def main():
-
-    print("=" * 45)
-
-    print(
-        "DAULAR HAUSA NEWS PUBLISHER"
-    )
-
-    print(
-        datetime.now(timezone.utc).isoformat()
-    )
-
-    print("=" * 45)
-
-    news = get_latest_news()
-
-    if not news:
-
-        print(
-            "Babu sabon labari da aka samu."
-        )
-
-        return
-
-    print(
-        f"An samo sabon labari: {news['title']}"
-    )
-
-    # Publish first
-
-    result = post_to_facebook(news)
-
-    # Save only after successful publishing
-
-    history = load_history()
-
-    history.append(news["link"])
-
-    save_history(history)
-
-    print("=" * 45)
-
-    print("NASARAR WALLAFA LABARI!")
-
-    print(
-        f"Facebook Post ID: {result['id']}"
-    )
-
-    print(
-        f"Taken: {news['title']}"
-    )
-
-    print("=" * 45)
-
-
-if __name__ == "__main__":
-
-    main()
+name: Daular Hausa News Publisher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daular-hausa-publisher
+  cancel-in-progress: false
+
+jobs:
+  publish-news:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get repository files
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Prepare news history
+        run: |
+          mkdir -p data
+          if [ ! -f data/published.json ]; then
+            echo "[]" > data/published.json
+          fi
+
+      - name: Run news publisher
+        run: python main.py
+
+      - name: Save published news history
+        run: |
+          git config user.name "Daular Hausa Bot"
+          git config user.email "action@github.com"
+          git add data/published.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update published news history"
+            git push
+          fi
