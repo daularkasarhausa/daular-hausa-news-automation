@@ -1,176 +1,89 @@
-import os
-import re
-import json
-import html
-from pathlib import Path
-from datetime import datetime, timezone, timedelta
-
-import feedparser
 import requests
-from openai import OpenAI
+import os
+import json
+import feedparser
+import time
+from datetime import datetime
+from googletrans import Translator
 
-# Saitunan aikin
-PAGE_ID = os.getenv("FACEBOOK_PAGE_ID")
-PAGE_TOKEN = os.getenv("FACEBOOK_PAGE_TOKEN")
-OPENAI_KEY = os.getenv("OPENAI_API_KEY")
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-sol")
+# GYARA: Yi amfani da sunan da ke cikin Secrets
+PAGE_ACCESS_TOKEN = os.getenv("FACEBOOK_PAGE_TOKEN") 
+PAGE_ID = os.getenv("FACEBOOK_PAGE_ID")  # 118812312172855
+HISTORY_FILE = "data/published.json"
 
-GRAPH_VERSION = "v27.0"
-STATE_FILE = Path("data/published.json")
+RSS_FEEDS = [
+    "https://dailytrust.com/feed/",
+    "https://www.premiumtimesng.com/feed",
+    "https://leadership.ng/feed/",
+    "https://www.vanguardngr.com/feed/",
+    "https://punchng.com/feed/",
+    "https://www.bbc.com/hausa/index.xml"
+]
 
-# Kafafen labarai na farko
-NEWS_FEEDS = {
-    "BBC News Africa": "https://feeds.bbci.co.uk/news/world/africa/rss.xml",
-    "BBC News World": "https://feeds.bbci.co.uk/news/world/rss.xml",
-}
+translator = Translator()
 
-def clean_text(text):
-    text = re.sub(r"<[^>]+>", " ", text or "")
-    text = html.unescape(text)
-    return re.sub(r"\s+", " ", text).strip()
-
-def load_published():
-    if STATE_FILE.exists():
-        try:
-            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+def load_history():
+    if os.path.exists(HISTORY_FILE):
+        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
     return []
 
-def save_published(items):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(
-        json.dumps(items[-500:], ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
+def save_history(history):
+    os.makedirs(os.path.dirname(HISTORY_FILE), exist_ok=True)
+    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(history, f, ensure_ascii=False, indent=2)
 
-def get_news():
-    published = set(load_published())
-    articles = []
-    now = datetime.now(timezone.utc)
-
-    for source, url in NEWS_FEEDS.items():
+def get_latest_news():
+    history = load_history()
+    for feed_url in RSS_FEEDS:
         try:
-            feed = feedparser.parse(url)
+            feed = feedparser.parse(feed_url)
+            for entry in feed.entries[:2]:
+                link = entry.link
+                if link not in history:
+                    title_en = entry.title
+                    summary_en = entry.get("summary", "")[:400]
+                    
+                    if "bbc.com/hausa" in link:
+                        title_ha = title_en
+                        summary_ha = summary_en
+                    else:
+                        try:
+                            title_ha = translator.translate(title_en, dest='ha').text
+                            time.sleep(1)
+                            summary_ha = translator.translate(summary_en, dest='ha').text
+                        except:
+                            title_ha = title_en 
+                            summary_ha = summary_en
 
-            for item in feed.entries:
-                link = item.get("link", "").strip()
-                title = clean_text(item.get("title", ""))
-                summary = clean_text(item.get("summary", ""))
+                    history.append(link)
+                    save_history(history)
+                    return {"title": title_ha, "summary": summary_ha, "link": link}
+        except:
+            continue
+    return None
 
-                if not link or not title or link in published:
-                    continue
-
-                date_info = item.get("published_parsed")
-
-                if not date_info:
-                    continue
-
-                published_date = datetime(
-                    *date_info[:6], tzinfo=timezone.utc
-                )
-
-                # Kada a wallafa tsohon labari
-                if now - published_date > timedelta(hours=12):
-                    continue
-
-                articles.append({
-                    "source": source,
-                    "title": title,
-                    "summary": summary[:2500],
-                    "link": link,
-                    "date": published_date
-                })
-
-        except Exception as error:
-            print(f"An samu matsala wajen karanta {source}: {error}")
-
-    articles.sort(key=lambda x: x["date"], reverse=True)
-    return articles
-
-def write_hausa(article):
-    client = OpenAI(api_key=OPENAI_KEY)
-
-    prompt = f"""
-Ka yi aikin ɗan jaridar gidan jarida mai suna Daular Kasar Hausa.
-
-Ka rubuta rahoton wannan labari cikin ingantacciyar Hausa.
-
-KA'IDOJI:
-1. Ka yi amfani da bayanan da aka kawo kawai.
-2. Kada ka ƙirƙiri suna, adadi, lokaci ko wani bayani.
-3. Kada ka gabatar da zargi a matsayin tabbataccen abu.
-4. Idan bayanin bai isa rubuta sahihin rahoto ba, ka mayar da kalmar SKIP kawai.
-5. Ka rubuta kanun labari mai jan hankali amma ba na yaudara ba.
-6. Ka rubuta taƙaitaccen rahoto mai sauƙin fahimta.
-7. Ka ƙara hashtags masu dacewa.
-8. Kada ka ƙirƙiri wani sabon bayani da ba ya cikin tushen labarin.
-
-TUSHEN LABARI: {article['source']}
-KANUN LABARI: {article['title']}
-TAƘAITACCEN BAYANI: {article['summary']}
-
-Ka fitar da rahoton Hausa kawai.
-"""
-
-    response = client.responses.create(
-        model=OPENAI_MODEL,
-        input=prompt
-    )
-
-    return response.output_text.strip()
-
-def publish_to_facebook(message):
-    url = f"https://graph.facebook.com/{GRAPH_VERSION}/{PAGE_ID}/feed"
-
-    response = requests.post(
-        url,
-        data={
-            "message": message,
-            "access_token": PAGE_TOKEN
-        },
-        timeout=30
-    )
-
-    response.raise_for_status()
+def post_to_facebook(news):
+    url = f"https://graph.facebook.com/v27.0/{PAGE_ID}/feed"
+    message = f"📰 {news['title']}\n\n{news['summary']}\n\nKara karantawa: {news['link']}\n\n#DaularHausa #Labarai"
+    params = {"message": message, "access_token": PAGE_ACCESS_TOKEN}
+    response = requests.post(url, params=params)
     return response.json()
 
 def main():
-    if not OPENAI_KEY or not PAGE_ID or not PAGE_TOKEN:
-        raise RuntimeError(
-            "Ba a saka dukkan GitHub Secrets da ake bukata ba."
-        )
-
-    articles = get_news()
-
-    if not articles:
-        print("Babu sabon labari da ya cika sharuddan yanzu.")
+    print(f"[{datetime.now()}] Ana binciken sabbin labarai...")
+    if not PAGE_ACCESS_TOKEN or not PAGE_ID:
+        print("❌ Kuskure: Token ko Page ID bai cika ba")
         return
-
-    # Labari guda daya kawai a kowane zagaye
-    article = articles[0]
-
-    report = write_hausa(article)
-
-    if not report or report.upper() == "SKIP":
-        print("An tsallake labarin saboda rashin isasshen bayani.")
-        return
-
-    message = (
-        f"{report}\n\n"
-        f"Rahoto: {article['source']}\n"
-        f"Karanta cikakken bayani: {article['link']}\n\n"
-        "#DaularKasarHausa #LabaranDuniya"
-    )
-
-    result = publish_to_facebook(message)
-
-    published = load_published()
-    published.append(article["link"])
-    save_published(published)
-
-    print("An wallafa labari cikin nasara!")
-    print("Facebook Post ID:", result.get("id"))
+    news = get_latest_news()
+    if news:
+        result = post_to_facebook(news)
+        if "id" in result:
+            print(f"✅ An yi post: {news['title']}")
+        else:
+            print(f"❌ Kuskure: {result}")
+    else:
+        print("Babu sabon labari")
 
 if __name__ == "__main__":
     main()
