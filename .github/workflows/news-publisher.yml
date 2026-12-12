@@ -1,53 +1,91 @@
-name: Daular Hausa News Publisher
+import requests
+import os
+import json
+import feedparser
+from datetime import datetime
+from googletrans import Translator
 
-on:
-  schedule:
-    - cron: "*/5 * * * *"
-  workflow_dispatch:
+PAGE_ACCESS_TOKEN = os.getenv("PAGE_ACCESS_TOKEN")
+PAGE_ID = "118812312172855"  # Daular Kasar Hausa
+HISTORY_FILE = "data/published.json"
 
-permissions:
-  contents: write
+# Jerin RSS na gidajen jaridu ingantattu na Najeriya + Hausa
+RSS_FEEDS = [
+    "https://dailytrust.com/feed/",  # Daily Trust
+    "https://www.premiumtimesng.com/feed",  # Premium Times
+    "https://leadership.ng/feed/",  # Leadership
+    "https://www.vanguardngr.com/feed/",  # Vanguard
+    "https://punchng.com/feed/",  # Punch
+    "https://www.bbc.com/hausa/index.xml" # BBC Hausa - tuni Hausa
+]
 
-concurrency:
-  group: daular-hausa-publisher
-  cancel-in-progress: false
+translator = Translator()
 
-jobs:
-  publish-news:
-    runs-on: ubuntu-latest
+def load_history():
+    if os.path.exists(HISTORY_FILE):
+        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return []
 
-    steps:
-      - name: Get repository files
-        uses: actions/checkout@v4
+def save_history(history):
+    os.makedirs(os.path.dirname(HISTORY_FILE), exist_ok=True)
+    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(history, f, ensure_ascii=False, indent=2)
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+def get_latest_news():
+    history = load_history()
+    for feed_url in RSS_FEEDS:
+        try:
+            feed = feedparser.parse(feed_url)
+            for entry in feed.entries[:3]: # ɗauki sabbin labarai 3 daga kowane site
+                link = entry.link
+                if link not in history:
+                    title_en = entry.title
+                    summary_en = entry.get("summary", "").replace("<p>", "").replace("</p>", "")
+                    
+                    # Idan daga BBC Hausa ne, kada mu fassara
+                    if "bbc.com/hausa" in link:
+                        title_ha = title_en
+                        summary_ha = summary_en
+                    else:
+                        try:
+                            title_ha = translator.translate(title_en, dest='ha').text
+                            summary_ha = translator.translate(summary_en[:400], dest='ha').text # fassara paragraph 400 na farko
+                        except:
+                            title_ha = title_en 
+                            summary_ha = summary_en
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+                    history.append(link)
+                    save_history(history)
+                    return {
+                        "title": title_ha,
+                        "summary": summary_ha,
+                        "link": link,
+                        "source": feed.feed.get("title", "Jarida")
+                    }
+        except:
+            continue # idan wata site ta gaza, je na gaba
+    return None
 
-      - name: Prepare news history
-        run: |
-          mkdir -p data
-          if [ ! -f data/published.json ]; then
-            echo "[]" > data/published.json
-          fi
+def post_to_facebook(news):
+    url = f"https://graph.facebook.com/v27.0/{PAGE_ID}/feed"
+    message = f"📰 {news['title']}\n\n{news['summary']}\n\nTushe: {news['source']}\nKara karantawa: {news['link']}\n\n#DaularHausa #Labarai"
+    params = {"message": message, "access_token": PAGE_ACCESS_TOKEN}
+    response = requests.post(url, params=params)
+    return response.json()
 
-      - name: Run news publisher
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
-          FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
-        run: python main.py
+def main():
+    print(f"[{datetime.now()}] Ana binciken sabbin labarai...")
+    news = get_latest_news()
+    
+    if news:
+        result = post_to_facebook(news)
+        if "id" in result:
+            print(f"✅ An yi post: {news['title']}")
+        else:
+            print(f"❌ Kuskure: {result}")
+    else:
+        print("Babu sabon labari da ba a wallafa ba.")
 
-      - name: Save published news history
-        run: |
-          git config user.name "Daular Hausa Bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add data/published.json
-          if ! git diff --cached --quiet; then
-            git commit -m "Update published news history"
-            git push
-          fi
+if __name__ == "__main__":
+    main()
