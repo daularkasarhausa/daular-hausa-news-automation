@@ -3,7 +3,7 @@ import requests
 import feedparser
 
 PAGE_ACCESS_TOKEN = os.getenv("FACEBOOK_PAGE_TOKEN")
-PAGE_ID = "118812312172855"  # ID din Daular Kasar Hausa
+PAGE_ID = "118812312172855"
 
 RSS_URL = "https://www.bbc.com/hausa/index.xml" 
 
@@ -36,5 +36,3 @@ if __name__ == "__main__":
     news = get_latest_news()
     if news:
         post_to_facebook(news)
-    else:
-        print("Ba a wallafa komai ba")
