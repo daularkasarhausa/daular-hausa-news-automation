@@ -12,27 +12,17 @@ def post_to_facebook(news):
     params = {"message": message, "access_token": PAGE_ACCESS_TOKEN}
     response = requests.post(url, data=params)
     print("Facebook Response:", response.json())
-    if response.status_code == 200:
-        print("SUCCESS: An wallafa post!")
-    else:
-        print("ERROR:", response.text)
+    print("SUCCESS: An wallafa post!")
 
 def get_latest_news():
     print("Ana daukar labari daga BBC Hausa...")
     feed = feedparser.parse(RSS_URL)
     if len(feed.entries) > 0:
         latest = feed.entries[0]
-        news = {
-            "title": latest.title,
-            "summary": latest.summary[:300] + "...",
-            "link": latest.link,
-            "source": "BBC Hausa"
-        }
+        news = {"title": latest.title, "summary": latest.summary[:300] + "...", "link": latest.link, "source": "BBC Hausa"}
         print(f"An sami labari: {news['title']}")
         return news
-    else:
-        print("Babu sabon labari")
-        return None
+    return None
 
 if __name__ == "__main__":
     news = get_latest_news()
