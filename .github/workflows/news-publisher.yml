@@ -1,16 +1,9 @@
 name: Daular Hausa News Publisher
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: daular-hausa-publisher
-  cancel-in-progress: false
+  schedule:
+    - cron: '0 */6 * * *'  # Kowane awa 6
 
 jobs:
   publish-news:
@@ -22,27 +15,12 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: '3.11'
 
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Prepare news history
-        run: |
-          mkdir -p data
-          if [ ! -f data/published.json ]; then
-            echo "[]" > data/published.json
-          fi
-
       - name: Run news publisher
         run: python main.py
-
-      - name: Save published news history
-        run: |
-          git config user.name "Daular Hausa Bot"
-          git config user.email "action@github.com"
-          git add data/published.json
-          if ! git diff --cached --quiet; then
-            git commit -m "Update published news history"
-            git push
-          fi
+        env:
+          FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
