@@ -3,24 +3,25 @@ name: Daular Hausa News Publisher
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 */6 * * *'  # Kowane awa 6
+    - cron: '0 */6 * * *'
 
 jobs:
   publish-news:
     runs-on: ubuntu-latest
     steps:
-      - name: Get repository files
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Install packages
+        run: |
+          pip install requests feedparser
 
-      - name: Run news publisher
+      - name: Run the bot
         run: python main.py
         env:
           FACEBOOK_PAGE_TOKEN: ${{ secrets.FACEBOOK_PAGE_TOKEN }}
